@@ -40,8 +40,8 @@ lambda_depths[2] = 0
 # Channel & sweeps
 # Each Pe point runs until TARGET_ERRORS frame errors (failures + miscorrections) have been
 # observed or MAX_RUNS frames have been simulated, whichever comes first.
-TARGET_ERRORS = 500
-MAX_RUNS = 5_000_000
+TARGET_ERRORS = 100
+MAX_RUNS = 100_000
 Pe_values = np.arange(0.001, 0.0151, 0.001)  # grid of Pe (0.1% .. 1.5%, as in Fig. 1)
 
 # Per-task iterations
