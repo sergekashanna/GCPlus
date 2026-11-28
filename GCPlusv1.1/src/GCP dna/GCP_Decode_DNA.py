@@ -1,0 +1,425 @@
+import numpy as np
+from reedsolo import RSCodec
+import reedsolo
+
+from check_parity_code import decode_check_parity
+
+
+def GCP_Decode_DNA_brute(y, n, k, l, N, K, c1, q, len_last, lim, P2, codebook_DNA, t_check, opt=False):
+    # Initializations
+    uhat = []
+    delta = len(y) - n
+    c2 = 1
+
+    # RS encoder setup
+    rsEncoder = RSCodec((c1 + c2), c_exp=l)
+
+    # RS decoder setup
+    rsDecoder = RSCodec((c1 + c2), c_exp=l)
+
+    # Convert DNA to binary
+    y_bin = dna_to_binary(y)
+
+    # Decode check parities
+    n_check = len(codebook_DNA[0])  # number of DNA bases in the parity tail
+    seg = y[-n_check:]  # DNA tail to match
+    idx = decode_check_parity(seg, codebook_DNA, 'ACGT', t_check)  # window-set lookup (check_parity_code.py)
+    Par = [idx]  # decimal parity symbol(s)
+    p = decimal_to_binary_blocks(Par, l)[0]  # return parity bits as a string of length l
+    p = list(map(int, p))  # as list[int]
+
+    # Fast check
+    if delta == 0:
+        yE = y_bin[:(K + c1) * l]
+        lengths = np.ones(K + c1, dtype=int) * l
+        Y = divide_vector(yE, lengths)
+
+        if Y:
+            Y.extend(Par)
+            ones_positions = list(range(N - c2, N))
+
+            try:
+                Uhat = list(rsDecoder.decode(Y, erase_pos=ones_positions)[0])
+            except reedsolo.ReedSolomonError:
+                Uhat = None
+
+            if Uhat:
+                Xhat = list(rsEncoder.encode(Uhat))
+
+                if Xhat[K + c1: K + c1 + c2] == Par and hamming_distance(Xhat, Y) <= (c1 + c2) // 2:
+                    uhat_blocks = decimal_to_binary_blocks(Uhat, l)
+                    uhat = [int(bit) for block in uhat_blocks for bit in block]
+                    return uhat, p
+
+    # General Check
+    uhat_best = None
+
+    yE = y[:(K + c1) * (l // 2) + delta]
+
+    if abs(delta) < lim:
+        P = int(np.sign(delta + np.finfo(float).eps)) * P2[abs(delta)]
+
+        num_patterns = len(P)
+
+        for i in range(num_patterns):
+            lengths = np.ones(K + c1, dtype=int) * (l // 2)
+            lengths = lengths + P[i]
+
+            if np.any(lengths < 0):
+                continue
+
+            Y = divide_vector_dna(yE, lengths)
+
+            if Y:
+                Y.extend(Par)
+                erasure_pattern = np.zeros(N, dtype=int)
+                erasure_pattern[N - c2:] = 1
+
+                erasure_pattern[np.nonzero(P[i])] = 1
+
+                ones_positions = np.where(erasure_pattern == 1)[0].tolist()
+
+                Y = [0 if value > q - 1 else value for value in Y]
+
+                try:
+                    Uhat = list(rsDecoder.decode(Y, erase_pos=ones_positions)[0])
+
+                except reedsolo.ReedSolomonError:
+                    Uhat = None
+
+                if Uhat:
+                    Xhat = list(rsEncoder.encode(Uhat))
+
+                    w = int(np.count_nonzero(erasure_pattern[:K + c1]))
+                    idx_no_erasures = [j for j in range(K + c1) if erasure_pattern[j] == 0]
+                    dist_no_erasures = hamming_distance(Xhat, Y, idx_no_erasures)
+
+                    if Xhat[K + c1: K + c1 + c2] == Par and dist_no_erasures <= (c1 - w) // 2:
+                        uhat_blocks = decimal_to_binary_blocks(Uhat, l)
+                        uhat = [int(bit) for block in uhat_blocks for bit in block]
+                        if not opt or dist_no_erasures < (c1 - w) // 2:
+                            return uhat, p
+                        elif uhat_best is None:
+                            uhat_best = uhat
+
+    if uhat_best is not None:
+        return uhat_best, p
+    return uhat, p
+
+
+def GCP_Decode_DNA_rep(y, n, k, l, N, K, c1, c2, q, len_last, lim, P2, t, opt=False):
+    # Initializations
+    uhat = []
+    delta = len(y) - n
+
+    # RS encoder setup
+    rsEncoder = RSCodec((c1 + c2), c_exp=l)
+
+    # RS decoder setup
+    rsDecoder = RSCodec((c1 + c2), c_exp=l)
+
+    # Convert DNA to binary
+    y_bin = dna_to_binary(y)
+
+    # Decode check parities
+    seg = y_bin[-c2 * l * t:]
+    p = rep_decode_gamma(seg, t, c2 * l)
+    Par = binary_to_decimal_blocks(p, l)
+
+    # Fast check
+    if delta == 0:
+        yE = y_bin[:(K + c1) * l]
+        lengths = np.ones(K + c1, dtype=int) * l
+        Y = divide_vector(yE, lengths)
+
+        if Y:
+            Y.extend(Par)
+            ones_positions = list(range(N - c2, N))
+
+            try:
+                Uhat = list(rsDecoder.decode(Y, erase_pos=ones_positions)[0])
+            except reedsolo.ReedSolomonError:
+                Uhat = None
+
+            if Uhat:
+                Xhat = list(rsEncoder.encode(Uhat))
+
+                if Xhat[K + c1: K + c1 + c2] == Par and hamming_distance(Xhat, Y) <= (c1 + c2) // 2:
+                    uhat_blocks = decimal_to_binary_blocks(Uhat, l)
+                    uhat = [int(bit) for block in uhat_blocks for bit in block]
+                    return uhat, p
+
+    # General Check
+    uhat_best = None
+
+    yE = y[:(K + c1) * (l // 2) + delta]
+
+    if abs(delta) < lim:
+        P = int(np.sign(delta + np.finfo(float).eps)) * P2[abs(delta)]
+
+        num_patterns = len(P)
+
+        for i in range(num_patterns):
+            lengths = np.ones(K + c1, dtype=int) * (l // 2)
+            lengths = lengths + P[i]
+
+            if np.any(lengths < 0):
+                continue
+
+            Y = divide_vector_dna(yE, lengths)
+
+            if Y:
+                Y.extend(Par)
+                erasure_pattern = np.zeros(N, dtype=int)
+                erasure_pattern[N - c2:] = 1
+
+                erasure_pattern[np.nonzero(P[i])] = 1
+
+                ones_positions = np.where(erasure_pattern == 1)[0].tolist()
+
+                Y = [0 if value > q - 1 else value for value in Y]
+
+                try:
+                    Uhat = list(rsDecoder.decode(Y, erase_pos=ones_positions)[0])
+
+                except reedsolo.ReedSolomonError:
+                    Uhat = None
+
+                if Uhat:
+                    Xhat = list(rsEncoder.encode(Uhat))
+
+                    w = int(np.count_nonzero(erasure_pattern[:K + c1]))
+                    idx_no_erasures = [j for j in range(K + c1) if erasure_pattern[j] == 0]
+                    dist_no_erasures = hamming_distance(Xhat, Y, idx_no_erasures)
+
+                    if Xhat[K + c1: K + c1 + c2] == Par and dist_no_erasures <= (c1 - w) // 2:
+                        uhat_blocks = decimal_to_binary_blocks(Uhat, l)
+                        uhat = [int(bit) for block in uhat_blocks for bit in block]
+                        if not opt or dist_no_erasures < (c1 - w) // 2:
+                            return uhat, p
+                        elif uhat_best is None:
+                            uhat_best = uhat
+
+    if uhat_best is not None:
+        return uhat_best, p
+    return uhat, p
+
+
+def GCP_Decode_DNA_localized(y, n, k, l, N, K, c1, c2, q, len_last, P1, w, W=None):
+    y = dna_to_binary(y)
+    w = 2 * w  # to get equivalence for binary case
+    n = 2 * n
+
+    c = c1 + c2
+    if W is None:
+        W = 3 * (w + 1) + 1
+
+    uhat = []
+    delta = len(y) - n
+    y = list(map(int, y))
+    buff = [1] * (w + 1) + [0] * (w + 1) + [1] * (w + 1)
+
+    rsEncoder = RSCodec(c, c_exp=l)
+    rsDecoder = RSCodec(c, c_exp=l)
+
+    # ---------------- Detect & correct edit errors using buffer ----------------
+    if delta == 0:
+        # Remove the marker of length W inserted after the first k bits
+        yE = y[:]  # copy
+        del yE[k: k + W]
+
+        lengths = np.ones(K + c, dtype=int) * l
+        lengths[K - 1] = len_last
+
+        Y = divide_vector(yE, lengths)
+
+        try:
+            Uhat = list(rsDecoder.decode(Y)[0])
+        except reedsolo.ReedSolomonError:
+            Uhat = None
+
+        if Uhat:
+
+            Xhat = list(rsEncoder.encode(Uhat))
+
+            if hamming_distance(Xhat, Y) <= c // 2:
+                uhat_blocks = decimal_to_binary_blocks(Uhat, l)
+                uhat = [int(bit) for block in uhat_blocks for bit in block]
+                if len_last < l:
+                    r = k % l
+                    if r != 0:
+                        del uhat[(K - 1) * l: K * l - r]
+                return uhat
+
+    else:
+        # With edits, try to detect the buffer tail [0^(w+1) 1^(w+1)] at its shifted location
+        start = k + (w + 1) + delta  # 0-based start
+        end = k + 3 * (w + 1) + delta  # 0-based exclusive end
+        seg = y[start:end] if 0 <= start <= end <= len(y) else []
+        if seg == buff[(w + 1):]:
+            # keep only up to k + delta bits (pre-marker content perturbed by edits)
+            yE = y[: k + delta]
+            # extract parity tail (last c*l bits), convert to c GF symbols
+            p_tail = y[-c * l:] if len(y) >= c * l else []
+            Par = binary_to_decimal_blocks(p_tail, l) if p_tail else []
+        else:
+            # Buffer not detected -> return first k bits as-is
+            return y[:k]
+
+    # ---------------- Primary check (delta != 0 path) ----------------
+    if delta != 0:
+        for i in range(len(P1)):
+            lengths = np.ones(K, dtype=int) * l
+            erasures = P1[i]
+
+            # distribute delta across chosen erasures
+            for j in range(abs(delta)):
+                m = j % c1
+                lengths[erasures[m]] += int(np.sign(delta))
+
+            if np.any(lengths < 0):
+                continue
+
+            Y = divide_vector(yE, lengths)
+
+            if Y:
+                Y.extend(Par)
+                ones_positions = list(range(N - c2, N))
+                ones_positions.extend(erasures)
+
+                Y = [0 if val > q - 1 else val for val in Y]
+
+                try:
+                    Uhat = list(rsDecoder.decode(Y, erase_pos=ones_positions)[0])
+                except reedsolo.ReedSolomonError:
+                    Uhat = None
+
+                if Uhat:
+                    Xhat = list(rsEncoder.encode(Uhat))
+
+                    if Xhat[K + c1: K + c1 + c2] == Par[c1: c1 + c2]:
+                        uhat_blocks = decimal_to_binary_blocks(Uhat, l)
+                        uhat = [int(bit) for block in uhat_blocks for bit in block]
+                        if len_last < l:
+                            r = k % l
+                            if r != 0:
+                                del uhat[(K - 1) * l: K * l - r]
+                        return uhat
+    return uhat
+
+
+def binary_to_decimal_blocks(binary_message, block_length):
+    # Ensure the binary message is divisible by block_length
+    if len(binary_message) % block_length != 0:
+        raise ValueError("The length of the binary message must be divisible by the block length.")
+
+    # Group the binary message into blocks of block_length
+    blocks = [binary_message[i:i + block_length] for i in range(0, len(binary_message), block_length)]
+
+    # Convert each binary block to decimal
+    decimal_blocks = [int("".join(map(str, block)), 2) for block in blocks]
+
+    return decimal_blocks
+
+
+# Helper function to decode with repetitions
+def rep_decode_gamma(y, repetitions, k):
+    uhat = []
+    while len(uhat) < k and len(y) > 0:
+        t = min(repetitions, len(y))
+        seg = y[:t]
+        bit = np.bincount(seg).argmax()  # Mode of the segment
+        uhat.append(bit)
+        y = y[t:]
+
+    if len(uhat) < k:
+        uhat.extend(np.random.randint(0, 2, size=(k - len(uhat),)).tolist())
+    elif len(uhat) > k:
+        uhat = uhat[:k]
+
+    return uhat
+
+
+def divide_vector(x, y):
+    Y = []  # Final decimal result
+    n = len(y)  # Number of parts
+
+    parts = [None] * n  # Initialize a list to store binary parts
+    start_idx = 0  # Initialize starting index
+
+    for i in range(n):
+        end_idx = start_idx + y[i]  # Calculate ending index
+        part = x[start_idx:end_idx]  # Extract part from x
+
+        if not part:  # If the part is empty
+            Y.append(0)
+        else:
+            # Convert binary sequence to decimal
+            decimal_value = int("".join(map(str, part)), 2)
+            Y.append(decimal_value)
+
+        parts[i] = part
+        start_idx = end_idx  # Update starting index for the next part
+
+    return Y
+
+
+def decimal_to_binary_blocks(decimal_list, block_length):
+    # Convert each decimal number to binary with fixed block length
+    return [f"{x:0{block_length}b}" for x in decimal_list]
+
+
+def hamming_distance(a, b, indices=None):
+    """
+    Compute Hamming distance between sequences a and b.
+    If indices is given, compute only over those positions.
+    """
+    if indices is None:
+        return sum(x != y for x, y in zip(a, b))
+    else:
+        return sum(a[i] != b[i] for i in indices)
+
+
+# DNA to binary conversion
+def dna_to_binary(dna_seq):
+    binary_seq = []
+    for base in dna_seq:
+        if base == 'A':
+            binary_seq.extend([0, 0])
+        elif base == 'T':
+            binary_seq.extend([0, 1])
+        elif base == 'C':
+            binary_seq.extend([1, 0])
+        elif base == 'G':
+            binary_seq.extend([1, 1])
+        else:
+            raise ValueError(f"Invalid DNA character: {base}")
+    return binary_seq
+
+
+# Divide vector for DNA sequences
+def divide_vector_dna(x, y):
+    Y = []  # Final decimal result
+    n = len(y)  # Number of parts
+
+    parts = [None] * n  # Initialize a list to store DNA parts
+    start_idx = 0  # Initialize starting index
+
+    for i in range(n):
+        end_idx = start_idx + y[i]  # Calculate ending index
+        part = x[start_idx:end_idx]  # Extract part from x
+
+        if not part:  # If the part is empty
+            Y.append(0)
+        else:
+            # Convert DNA sequence to binary
+            binary_seq = dna_to_binary(part)
+
+            # Convert binary sequence to decimal
+            decimal_value = int("".join(map(str, binary_seq)), 2)
+            Y.append(decimal_value)
+
+        parts[i] = part
+        start_idx = end_idx  # Update starting index for the next part
+
+    return Y
