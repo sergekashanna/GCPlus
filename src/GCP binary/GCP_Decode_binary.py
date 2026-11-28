@@ -2,8 +2,10 @@ import numpy as np
 from reedsolo import RSCodec
 import reedsolo
 
+from check_parity_code import decode_check_parity
 
-def GCP_Decode_binary_brute(y, n, k, l, N, K, c1, q, len_last, lim, P2, codebook_binary, d_min, opt=False):
+
+def GCP_Decode_binary_brute(y, n, k, l, N, K, c1, q, len_last, lim, P2, codebook_binary, t_check, opt=False):
     # Initializations
     uhat = []
     delta = len(y) - n
@@ -18,7 +20,7 @@ def GCP_Decode_binary_brute(y, n, k, l, N, K, c1, q, len_last, lim, P2, codebook
     # Decode check parities
     n_check = len(codebook_binary[0])
     seg = y[-n_check:]
-    idx, _ = find_min_levenshtein_row(codebook_binary, seg, d_min)
+    idx = decode_check_parity(seg, codebook_binary, '01', t_check)  # window-set lookup (check_parity_code.py)
     Par = [idx]
     p = decimal_to_binary_blocks(Par, l)[0]
     p = list(map(int, p))
@@ -347,65 +349,3 @@ def hamming_distance(a, b, indices=None):
         return sum(x != y for x, y in zip(a, b))
     else:
         return sum(a[i] != b[i] for i in indices)
-
-
-def find_min_levenshtein_row(A, v, d_min):
-    min_dist = float('inf')
-    min_idx = -1
-    for i, row in enumerate(A):
-        d = sld_suffix_distance(row, v)
-        if d < min_dist:
-            min_dist = d
-            min_idx = i
-        if d <= (d_min - 1) // 2:
-            break
-    return min_idx, min_dist
-
-
-def sld_suffix_distance(codeword: str, read: str) -> int:
-    A = codeword[::-1]
-    B = read[::-1]
-    m, n = len(A), len(B)
-
-    prev = list(range(n + 1))
-    min_last_col = float('inf')
-
-    for i in range(1, m + 1):
-        ai = A[i - 1]
-        curr = [0] * (n + 1)
-        curr[0] = i
-        for j in range(1, n + 1):
-            cost = 0 if ai == B[j - 1] else 1
-            curr[j] = min(
-                prev[j] + 1,
-                curr[j - 1] + 1,
-                prev[j - 1] + cost
-            )
-        min_last_col = min(min_last_col, curr[n])
-        prev = curr
-
-    if n >= 1:
-        min_last_row = min(prev[1:])
-    else:
-        min_last_row = float('inf')
-
-    return min(min_last_col, min_last_row)
-
-
-def levenshtein(a, b):
-    """Levenshtein distance between two strings a and b."""
-    m, n = len(a), len(b)
-    if m == 0: return n
-    if n == 0: return m
-    prev = list(range(n + 1))
-    curr = [0] * (n + 1)
-    for i in range(1, m + 1):
-        curr[0] = i
-        ai = a[i - 1]
-        for j in range(1, n + 1):
-            cost = 0 if ai == b[j - 1] else 1
-            curr[j] = min(prev[j] + 1,
-                          curr[j - 1] + 1,
-                          prev[j - 1] + cost)
-        prev, curr = curr, prev
-    return prev[n]

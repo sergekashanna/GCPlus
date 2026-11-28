@@ -4,6 +4,8 @@ from scipy.special import comb
 from scipy.stats import binom
 from collections import defaultdict
 
+from GCP_residual import residual_approx
+
 
 # ----------------------------
 # Core building blocks (shared)
@@ -40,10 +42,10 @@ def _pmf_T_marginal(l: int, N: int, Pi: float, Pd: float) -> np.ndarray:
 
 def _prob_failure_event2(l: int, N: int, lambda_depths, Pi: float, Pd: float, n_tilde: int) -> float:
     """
-    Event-2 (silent-pairs) failure probability using a compact 'lambda_depths' list:
-      - lambda_depths[m] is the threshold depth for |Δ| = m, for m=0..lim-1
-      - outside the window (|Δ| >= lim), event-2 is ignored (never triggers)
-    This matches the “ignore outside window” semantics you want.
+    Event-2 failure probability (Lemma 3) using a compact 'lambda_depths' list:
+      - lambda_depths[m] is the decoding depth lambda(Δ) for |Δ| = m, m = 0..lim-1;
+      - outside the window (|Δ| >= lim), lambda(Δ) = -1: no pattern is examined and the
+        frame counts as a failure (z_max < 0 in Lemma 3).
 
     Args:
       l: block length
@@ -481,9 +483,18 @@ def theoretical_error_rep(
         t_rep: int,
         lambda_depths: np.ndarray,
         split=tuple,
+        q: int = None,
+        include_residual: bool = True,
 ):
+    """
+    Returns (total, event1, event2, parity, residual).
+    residual is the approximation R_hat of the residual term of Theorem 1 (Appendix);
+    total includes it when include_residual is True.
+    q: RS field size (default 2 ** l).
+    """
     Pe = np.asarray(Pe, dtype=float)
     Pd_frac, Pi_frac, Ps_frac = split
+    q = 2 ** l if q is None else q
 
     # Encoded check-parity length (in working-domain symbols): c2*l check-parity
     # symbols, each repeated t_rep times.
@@ -492,6 +503,7 @@ def theoretical_error_rep(
     event1 = np.zeros_like(Pe)
     event2 = np.zeros_like(Pe)
     parity = np.zeros_like(Pe)
+    residual = np.zeros_like(Pe)
 
     for i, pe in enumerate(Pe):
         Pd = Pd_frac * pe
@@ -501,9 +513,10 @@ def theoretical_error_rep(
         event1[i] = _prob_failure_event1(Pd, Pi, Ps, l, c1, N, n_tilde)
         event2[i] = _prob_failure_event2(l, N, lambda_depths, Pd, Pi, n_tilde)
         parity[i] = _prob_error_rep(k, t_rep, Pd, Pi, Ps)
+        residual[i] = residual_approx(l, N, c1, c2, q, n_tilde, list(lambda_depths), Pd, Pi, Ps)
 
-    total = event1 + event2 + parity
-    return total, event1, event2, parity
+    total = event1 + event2 + parity + (residual if include_residual else 0.0)
+    return total, event1, event2, parity, residual
 
 
 def theoretical_error_brute(
@@ -513,23 +526,35 @@ def theoretical_error_brute(
         c1: int,
         c2: int,
         N: int,
-        d_min: int,
+        t_check: int,
         n_check: int,
         lambda_depths: np.ndarray,
         split=tuple,
+        q: int = None,
+        include_residual: bool = True,
 ):
+    """
+    Returns (total, event1, event2, parity, residual).
+    parity is the bound on Pr(E3) for the check-parity code of check_parity_code.py: the check
+    parities are always recovered when at most t_check of the n_check encoded check-parity symbols
+    are edited (disjoint window sets), so Pr(E3) <= Pr(more than t_check edits).
+    residual is the approximation R_hat of the residual term of
+    Theorem 1 (Appendix); total includes it when include_residual is True.
+    q: RS field size (default 2 ** l).
+    """
     Pe = np.asarray(Pe, dtype=float)
     Pd_frac, Pi_frac, Ps_frac = split
+    q = 2 ** l if q is None else q
 
     # Encoded check-parity length (in working-domain symbols) equals the
-    # codeword length of the SLD-based check-parity code.
+    # codeword length of the check-parity code.
     n_tilde = n_check
 
     event1 = np.zeros_like(Pe)
     event2 = np.zeros_like(Pe)
     parity = np.zeros_like(Pe)
+    residual = np.zeros_like(Pe)
 
-    thr = (d_min - 1) // 2  # integer threshold index (matches MATLAB (d_min-1)/2)
 
     for i, pe in enumerate(Pe):
         Pd = Pd_frac * pe
@@ -539,10 +564,11 @@ def theoretical_error_brute(
         event1[i] = _prob_failure_event1(Pd, Pi, Ps, l, c1, N, n_tilde)
         event2[i] = _prob_failure_event2(l, N, lambda_depths, Pd, Pi,
                                          n_tilde)  # _prob_silent_pairs_exceed_lambda(l, Pd, Pi, N, lambda_array)
-        parity[i] = 1.0 - binom.cdf(thr, n_check, pe)
+        parity[i] = 1.0 - binom.cdf(t_check, n_check, pe)  # Pr(more than t_check edits)
+        residual[i] = residual_approx(l, N, c1, c2, q, n_tilde, list(lambda_depths), Pd, Pi, Ps)
 
-    total = event1 + event2 + parity
-    return total, event1, event2, parity
+    total = event1 + event2 + parity + (residual if include_residual else 0.0)
+    return total, event1, event2, parity, residual
 
 
 # ----------------------------
@@ -562,18 +588,18 @@ if __name__ == "__main__":
     k_rep = c2 * l
     # l = l // 2  #remove for binary, keep for DNA
 
-    lim = 5  # |Δ|<=lim will be decoded, otherwise failure, important for capping complexity in practice
+    lim = 5  # |Δ| <= lim-1 is decoded; lambda(Δ) = -1 (failure) otherwise, to bound the decoding time
     lambda_depths = [0] * lim  # initialize all depths to zero
     lambda_depths[0] = 1  # depth=1 when Δ = 0
     lambda_depths[1] = 1  # depth=1 when |Δ| = 1
-    lambda_depths[2] = 0  # depth=1 when |Δ| = 2
+    lambda_depths[2] = 0  # depth=0 when |Δ| = 2
 
     # Grid of Pe
     Pe = np.arange(0.001, 0.015 + 1e-12, 0.001)
     props = (0.45, 0.02, 0.53)
 
     # Repetition-3
-    total3, event1_3, event2_3, parity3 = theoretical_error_rep(
+    total3, event1_3, event2_3, parity3, resid3 = theoretical_error_rep(
         Pe,
         k=k_rep,
         l=l,
@@ -586,7 +612,7 @@ if __name__ == "__main__":
     )
 
     # Repetition-5
-    total5, event1_5, event2_5, parity5 = theoretical_error_rep(
+    total5, event1_5, event2_5, parity5, resid5 = theoretical_error_rep(
         Pe,
         k=k_rep,
         l=l,
@@ -598,16 +624,16 @@ if __name__ == "__main__":
         split=props
     )
 
-    # Brute (choose your d_min and n_check as in MATLAB)
-    d_min = 5
-    n_check = 20
-    totalB, event1_B, event2_B, parityB = theoretical_error_brute(
+    # Check-parity code of check_parity_code.py (binary (21,7)), designed for t_check = 2 edits
+    t_check = 2
+    n_check = 21
+    totalB, event1_B, event2_B, parityB, residB = theoretical_error_brute(
         Pe,
         l=l,
         c1=c1,
         c2=c2,
         N=N,
-        d_min=d_min,
+        t_check=t_check,
         n_check=n_check,
         lambda_depths=lambda_depths,
         split=props

@@ -19,6 +19,7 @@ import matplotlib.pyplot as plt  # kept as in your original (unused here but har
 from GCP_Encode_DNA import GCP_Encode_DNA_brute, binary_to_decimal_blocks, binary_to_dna
 from DNA_channel import DNA_channel
 from GCP_Decode_DNA import GCP_Decode_DNA_brute, dna_to_binary
+from check_parity_code import get_window_table
 from preCompute_Patterns import preCompute_Patterns
 from Outer_Encode import Outer_RS_Encode
 
@@ -46,7 +47,7 @@ if CURRENT_DIR not in sys.path:
 codebook_path = os.path.join(CURRENT_DIR, "codebook_DNA.txt")
 
 # ================== Search / sim settings ==================
-current_total_iter = 10          # fixed as requested
+current_total_iter = 10
 CHUNK_SIZE = 1                   # small tasks -> good parallelism
 RATE_MIN = 0.62
 RATE_MAX = 1.00
@@ -90,9 +91,9 @@ def nearest_rate_index(rg: np.ndarray, r_target: float) -> int:
     r_target = max(RATE_MIN, min(RATE_MAX, r_target))
     return int(np.argmin(np.abs(rg - r_target)))
 
-# ================== Iteration-parallel engine (unchanged) ==================
+# ================== Iteration-parallel engine ==================
 def process_chunk(args):
-    (c1_, C, Pd, Pi, Ps, chunk_idx, chunk_size, codebook_DNA, Patterns, d_min, n_check) = args
+    (c1_, C, Pd, Pi, Ps, chunk_idx, chunk_size, codebook_DNA, Patterns, t_check, n_check) = args
 
     rng = np.random.default_rng()
     countS, countF, countE, countR = 0, 0, 0, 0
@@ -137,7 +138,7 @@ def process_chunk(args):
             for idx, row in enumerate(erroneous_rows):
                 uhat, _ = GCP_Decode_DNA_brute(
                     row, n, k, l_in, N, K, c1_, q, len_last,
-                    lim, Patterns, codebook_DNA, d_min
+                    lim, Patterns, codebook_DNA, t_check
                 )
                 if isinstance(uhat, (list, np.ndarray)) and len(uhat) == len(u_outer[idx]) and np.array_equal(uhat, u_outer[idx]):
                     countS += 1
@@ -159,7 +160,7 @@ def process_chunk(args):
     return (countS, countF, countE, countR, decoding_time)
 
 def run_simulation_for(C: int, Pd: float, Pi: float, Ps: float,
-                       codebook_DNA, Patterns, d_min: int, n_check: int):
+                       codebook_DNA, Patterns, t_check: int, n_check: int):
     tasks = []
     num_chunks = int(math.ceil(current_total_iter / CHUNK_SIZE))
     for chunk_idx in range(num_chunks):
@@ -167,7 +168,7 @@ def run_simulation_for(C: int, Pd: float, Pi: float, Ps: float,
         remaining = current_total_iter - start
         chunk_size = min(CHUNK_SIZE, remaining)
         if chunk_size > 0:
-            tasks.append((c1, C, Pd, Pi, Ps, chunk_idx, chunk_size, codebook_DNA, Patterns, d_min, n_check))
+            tasks.append((c1, C, Pd, Pi, Ps, chunk_idx, chunk_size, codebook_DNA, Patterns, t_check, n_check))
 
     with Pool(processes=cpu_count()) as pool:
         results = pool.map(process_chunk, tasks)
@@ -187,8 +188,8 @@ def run_simulation_for(C: int, Pd: float, Pi: float, Ps: float,
     }
     return retrieval_error_rate, metrics
 
-# ================== Search (fixed: always move to higher C after a fail) ==================
-def _test_rate_index(i, rg, Pe, M_int, codebook_DNA, Patterns, d_min, n_check, log_file):
+# ================== Search (always move to higher C after a fail) ==================
+def _test_rate_index(i, rg, Pe, M_int, codebook_DNA, Patterns, t_check, n_check, log_file):
     r = float(rg[i])
     C = C_from_rate(r, M_int)
     outer_rate = M_int / float(M_int + C)
@@ -204,7 +205,7 @@ def _test_rate_index(i, rg, Pe, M_int, codebook_DNA, Patterns, d_min, n_check, l
     )
     print(hdr); print(hdr, file=log_file, flush=True)
 
-    rerr, metrics = run_simulation_for(C, Pd, Pi, Ps, codebook_DNA, Patterns, d_min, n_check)
+    rerr, metrics = run_simulation_for(C, Pd, Pi, Ps, codebook_DNA, Patterns, t_check, n_check)
     msg = ("  -> retrieval_error={:.4f} | Err={:.4f} F={:.4f} E={:.4f} R={} avg_dec={:.2f}s"
            .format(rerr,
                    1.0 - (metrics['S'] / float(current_total_iter * (M_int + C))),
@@ -217,7 +218,7 @@ def _test_rate_index(i, rg, Pe, M_int, codebook_DNA, Patterns, d_min, n_check, l
     ok = (rerr == 0.0)
     return ok, C, r
 
-def _refine_between(best_ok_tuple, fail_idx, rg, Pe, codebook_DNA, Patterns, d_min, n_check, log_file, probes_used):
+def _refine_between(best_ok_tuple, fail_idx, rg, Pe, codebook_DNA, Patterns, t_check, n_check, log_file, probes_used):
     """
     Midpoint refine between a known OK index (best_ok_tuple[0]) and a known FAIL index (fail_idx).
     """
@@ -230,7 +231,7 @@ def _refine_between(best_ok_tuple, fail_idx, rg, Pe, codebook_DNA, Patterns, d_m
     steps = 0
     while (hi - lo > 1) and (steps < REFINE_MAX_STEPS) and (probes < MAX_PROBES):
         mid = (lo + hi) // 2
-        ok, Cx, rx = _test_rate_index(mid, rg, Pe, M, codebook_DNA, Patterns, d_min, n_check, log_file); probes += 1
+        ok, Cx, rx = _test_rate_index(mid, rg, Pe, M, codebook_DNA, Patterns, t_check, n_check, log_file); probes += 1
         if ok:
             best_local = (mid, Cx, rx)
             lo = mid
@@ -239,9 +240,9 @@ def _refine_between(best_ok_tuple, fail_idx, rg, Pe, codebook_DNA, Patterns, d_m
         steps += 1
     return best_local
 
-def find_min_C_for_Pe(Pe: float, C_start: int, codebook_DNA, Patterns, d_min, n_check, log_file):
+def find_min_C_for_Pe(Pe: float, C_start: int, codebook_DNA, Patterns, t_check, n_check, log_file):
     """
-    Fixed strategy:
+    Strategy:
       1) Probe an easier point (i_lo = i0 - DELTA) first.
          - If FAIL -> keep lowering rate by COARSE_STRIDE until first PASS, then refine up to the fail boundary.
          - If PASS -> probe pivot (i0). If pivot FAIL -> refine between i_lo (ok) and i0 (fail).
@@ -263,7 +264,7 @@ def find_min_C_for_Pe(Pe: float, C_start: int, codebook_DNA, Patterns, d_min, n_
     best_ok = None  # (idx, C, r)
 
     # Probe easier point
-    ok_lo, C_lo, r_lo = _test_rate_index(i_lo, rg, Pe, M, codebook_DNA, Patterns, d_min, n_check, log_file); probes += 1
+    ok_lo, C_lo, r_lo = _test_rate_index(i_lo, rg, Pe, M, codebook_DNA, Patterns, t_check, n_check, log_file); probes += 1
 
     # If FAIL at easier point -> DO NOT go harder; descend until PASS, then refine up
     if not ok_lo:
@@ -273,10 +274,10 @@ def find_min_C_for_Pe(Pe: float, C_start: int, codebook_DNA, Patterns, d_min, n_
             i_next = i - COARSE_STRIDE
             if not within(i_next):
                 return {"Pe": Pe, "C_min": None, "rate": None, "status": "no_feasible_rate_in_grid"}
-            ok, Cx, rx = _test_rate_index(i_next, rg, Pe, M, codebook_DNA, Patterns, d_min, n_check, log_file); probes += 1
+            ok, Cx, rx = _test_rate_index(i_next, rg, Pe, M, codebook_DNA, Patterns, t_check, n_check, log_file); probes += 1
             if ok:
                 best_ok = (i_next, Cx, rx)
-                best_ok = _refine_between(best_ok, fail_idx, rg, Pe, codebook_DNA, Patterns, d_min, n_check, log_file, probes)
+                best_ok = _refine_between(best_ok, fail_idx, rg, Pe, codebook_DNA, Patterns, t_check, n_check, log_file, probes)
                 return {"Pe": Pe, "C_min": best_ok[1], "rate": best_ok[2], "status": "ok"}
             else:
                 fail_idx = i_next
@@ -287,11 +288,11 @@ def find_min_C_for_Pe(Pe: float, C_start: int, codebook_DNA, Patterns, d_min, n_
     # PASS at easier point -> try pivot
     best_ok = (i_lo, C_lo, r_lo)
     i_hi = i0
-    ok_hi, C_hi, r_hi = _test_rate_index(i_hi, rg, Pe, M, codebook_DNA, Patterns, d_min, n_check, log_file); probes += 1
+    ok_hi, C_hi, r_hi = _test_rate_index(i_hi, rg, Pe, M, codebook_DNA, Patterns, t_check, n_check, log_file); probes += 1
 
     # If FAIL at pivot -> refine between i_lo (ok) and i_hi (fail)
     if not ok_hi:
-        best_ok = _refine_between(best_ok, i_hi, rg, Pe, codebook_DNA, Patterns, d_min, n_check, log_file, probes)
+        best_ok = _refine_between(best_ok, i_hi, rg, Pe, codebook_DNA, Patterns, t_check, n_check, log_file, probes)
         return {"Pe": Pe, "C_min": best_ok[1], "rate": best_ok[2], "status": "ok"}
 
     # If both PASS -> walk up until first FAIL, then refine down
@@ -301,13 +302,13 @@ def find_min_C_for_Pe(Pe: float, C_start: int, codebook_DNA, Patterns, d_min, n_
         i_next = last_ok + 1
         if not within(i_next):
             return {"Pe": Pe, "C_min": best_ok[1], "rate": best_ok[2], "status": "ok"}
-        ok, Cx, rx = _test_rate_index(i_next, rg, Pe, M, codebook_DNA, Patterns, d_min, n_check, log_file); probes += 1
+        ok, Cx, rx = _test_rate_index(i_next, rg, Pe, M, codebook_DNA, Patterns, t_check, n_check, log_file); probes += 1
         if ok:
             if rx > best_ok[2]:
                 best_ok = (i_next, Cx, rx)
             last_ok = i_next
         else:
-            best_ok = _refine_between(best_ok, i_next, rg, Pe, codebook_DNA, Patterns, d_min, n_check, log_file, probes)
+            best_ok = _refine_between(best_ok, i_next, rg, Pe, codebook_DNA, Patterns, t_check, n_check, log_file, probes)
             return {"Pe": Pe, "C_min": best_ok[1], "rate": best_ok[2], "status": "ok"}
 
     # Fallback (probe cap reached)
@@ -324,7 +325,8 @@ if __name__ == '__main__':
             codebook_DNA = [line.strip() for line in f if line.strip()]
     else:
         codebook_DNA = None
-    d_min = 5
+    t_check = 2  # the check-parity code is designed for at most 2 edits
+    get_window_table(codebook_DNA, 'ACGT', t_check)  # build/cache the lookup table once
     n_check = len(codebook_DNA[0]) if codebook_DNA else 0
 
     results = []
@@ -352,7 +354,7 @@ if __name__ == '__main__':
             )
             print(start_msg); print(start_msg, file=log_file, flush=True)
 
-            res = find_min_C_for_Pe(Pe, C_start, codebook_DNA, Patterns, d_min, n_check, log_file)
+            res = find_min_C_for_Pe(Pe, C_start, codebook_DNA, Patterns, t_check, n_check, log_file)
             results.append(res)
 
             prev_Cmin = res["C_min"] if res.get("status") == "ok" else None

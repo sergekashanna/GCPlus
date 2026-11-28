@@ -2,8 +2,10 @@ import numpy as np
 from reedsolo import RSCodec
 import reedsolo
 
+from check_parity_code import decode_check_parity
 
-def GCP_Decode_DNA_brute(y, n, k, l, N, K, c1, q, len_last, lim, P2, codebook_DNA, d_min, opt=False):
+
+def GCP_Decode_DNA_brute(y, n, k, l, N, K, c1, q, len_last, lim, P2, codebook_DNA, t_check, opt=False):
     # Initializations
     uhat = []
     delta = len(y) - n
@@ -21,7 +23,7 @@ def GCP_Decode_DNA_brute(y, n, k, l, N, K, c1, q, len_last, lim, P2, codebook_DN
     # Decode check parities
     n_check = len(codebook_DNA[0])  # number of DNA bases in the parity tail
     seg = y[-n_check:]  # DNA tail to match
-    idx, _ = find_min_levenshtein_row(codebook_DNA, seg, d_min)
+    idx = decode_check_parity(seg, codebook_DNA, 'ACGT', t_check)  # window-set lookup (check_parity_code.py)
     Par = [idx]  # decimal parity symbol(s)
     p = decimal_to_binary_blocks(Par, l)[0]  # return parity bits as a string of length l
     p = list(map(int, p))  # as list[int]
@@ -421,81 +423,3 @@ def divide_vector_dna(x, y):
         start_idx = end_idx  # Update starting index for the next part
 
     return Y
-
-
-def find_min_levenshtein_row(A, v, d_min):
-    """
-    A: iterable of m rows (strings of DNA bases), each row length n_check
-    v: DNA string of length n_check
-    Returns (min_index_1based, min_distance)
-    """
-    min_dist = float('inf')
-    min_idx = -1
-    for i, row in enumerate(A):
-        d = sld_suffix_distance(row, v)
-        if d < min_dist:
-            min_dist = d
-            min_idx = i
-        if d <= (d_min - 1) // 2:
-            break
-    return min_idx, min_dist
-
-
-def sld_suffix_distance(codeword: str, read: str) -> int:
-    """
-    Exact suffix Sequence-Levenshtein distance matching:
-    min_{i=1..|A|} LD(A_rev[:i], B_rev) and min_{j=1..|B|} LD(B_rev[:j], A_rev),
-    i.e., no empty truncations.
-
-    Returns +inf if both inputs are empty (mirrors original).
-    """
-    A = codeword[::-1]
-    B = read[::-1]
-    m, n = len(A), len(B)
-
-    # DP init: D[0][j] = j
-    prev = list(range(n + 1))
-    min_last_col = float('inf')  # min over D[i][n], i>=1
-
-    for i in range(1, m + 1):
-        ai = A[i - 1]
-        curr = [0] * (n + 1)
-        curr[0] = i
-        for j in range(1, n + 1):
-            cost = 0 if ai == B[j - 1] else 1
-            curr[j] = min(
-                prev[j] + 1,  # deletion
-                curr[j - 1] + 1,  # insertion
-                prev[j - 1] + cost  # substitution
-            )
-        # Track D[i][n] for i>=1
-        min_last_col = min(min_last_col, curr[n])
-        prev = curr
-
-    # After loop, prev = D[m][*]; take min over j=1..n (exclude j=0)
-    if n >= 1:
-        min_last_row = min(prev[1:])
-    else:
-        min_last_row = float('inf')
-
-    return min(min_last_col, min_last_row)
-
-
-def levenshtein(a, b):
-    """Levenshtein distance between two strings a and b."""
-    m, n = len(a), len(b)
-    if m == 0: return n
-    if n == 0: return m
-    # Use two rows DP
-    prev = list(range(n + 1))
-    curr = [0] * (n + 1)
-    for i in range(1, m + 1):
-        curr[0] = i
-        ai = a[i - 1]
-        for j in range(1, n + 1):
-            cost = 0 if ai == b[j - 1] else 1
-            curr[j] = min(prev[j] + 1,  # deletion
-                          curr[j - 1] + 1,  # insertion
-                          prev[j - 1] + cost)  # substitution
-        prev, curr = curr, prev
-    return prev[n]

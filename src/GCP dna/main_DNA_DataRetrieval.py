@@ -8,6 +8,7 @@ import math
 from GCP_Encode_DNA import GCP_Encode_DNA_brute,binary_to_decimal_blocks,binary_to_dna
 from DNA_channel import DNA_channel
 from GCP_Decode_DNA import GCP_Decode_DNA_brute
+from check_parity_code import get_window_table
 from preCompute_Patterns import preCompute_Patterns
 from Outer_Encode import Outer_RS_Encode
 
@@ -50,7 +51,7 @@ step = 1000
 CHUNK_SIZE = 1#max(1, 100 // (cpu_count() * 4))
 
 def process_chunk(args):
-    c1, C, chunk_idx, chunk_size, total_iter, codebook_DNA, Patterns, d_min, n_check = args
+    c1, C, chunk_idx, chunk_size, total_iter, codebook_DNA, Patterns, t_check, n_check = args
     rng = np.random.default_rng()
     countS, countF, countE, countR = 0, 0, 0, 0
     decoding_time = 0
@@ -105,7 +106,7 @@ def process_chunk(args):
             
             start_time = time.perf_counter()
             for idx, row in enumerate(received_file):
-                uhat, _ = GCP_Decode_DNA_brute(row, n, k, l_in, N, K, c1, q, len_last, lim, Patterns, codebook_DNA, d_min)
+                uhat, _ = GCP_Decode_DNA_brute(row, n, k, l_in, N, K, c1, q, len_last, lim, Patterns, codebook_DNA, t_check)
                 #print(len(uhat))
                 if np.array_equal(uhat, u_outer[idx]):
                     countS += 1
@@ -137,7 +138,8 @@ if __name__ == '__main__':
            codebook_DNA = [line.strip() for line in f if line.strip()]
     else:
         codebook_DNA = None 
-    d_min = 5
+    t_check = 2  # the check-parity code is designed for at most 2 edits
+    get_window_table(codebook_DNA, 'ACGT', t_check)  # build/cache the lookup table once
     n_check = len(codebook_DNA[0])
     
     # Open a log file for writing
@@ -160,7 +162,7 @@ if __name__ == '__main__':
                     start = chunk_idx * CHUNK_SIZE
                     remaining = current_total_iter - start
                     current_chunk = min(CHUNK_SIZE, remaining)
-                    tasks.append((c1, C, chunk_idx, current_chunk, current_total_iter, codebook_DNA, Patterns, d_min, n_check))
+                    tasks.append((c1, C, chunk_idx, current_chunk, current_total_iter, codebook_DNA, Patterns, t_check, n_check))
 
                 # Parallel execution with process pool
                 with Pool(processes=cpu_count()) as pool:

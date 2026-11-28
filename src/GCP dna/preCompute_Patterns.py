@@ -7,23 +7,23 @@ def burst_patterns(K, d):
         P.append(list(range(i, i + d)))
     return P
 
-def sortRowsByNonZerosAndL1Norm(inputMatrix):
+def sortPatterns(inputMatrix):
     """
-    Sort the rows of inputMatrix by:
-      1) The number of non-zero elements (ascending)
-      2) The L1 norm (ascending)
+    Sort the rows (offset patterns) of inputMatrix by:
+      1) the L1 norm (ascending),
+      2) the number of non-zero entries (ascending),
+      3) patterns with a non-zero last entry before patterns with a zero last entry.
+    The sort is stable, so patterns with the same support remain consecutive.
     """
     if inputMatrix.size == 0:
-        return inputMatrix  # Return as is if empty
-    
-    # Number of nonzero entries in each row
-    nonZeroCounts = np.count_nonzero(inputMatrix, axis=1)
-    # L1 norm of each row
+        return inputMatrix
+
     l1Norms = np.sum(np.abs(inputMatrix), axis=1)
-    
-    # Sort by (nonZeroCounts, l1Norms). np.lexsort uses the last key first,
-    # so we pass (l1Norms, nonZeroCounts) in that order.
-    sort_idx = np.lexsort((l1Norms, nonZeroCounts))
+    nonZeroCounts = np.count_nonzero(inputMatrix, axis=1)
+    lastZero = (inputMatrix[:, -1] == 0).astype(int)
+
+    # np.lexsort uses the last key as the primary key
+    sort_idx = np.lexsort((lastZero, nonZeroCounts, l1Norms))
     return inputMatrix[sort_idx, :]
 
 
@@ -86,8 +86,7 @@ def patterns_beta(d, K, depth_val, len_last, c1):
         return np.zeros((0, K + c1), dtype=int)
     
     P = np.array(P, dtype=int)
-    # Sort by number of non-zeros and L1 norm
-    P = sortRowsByNonZerosAndL1Norm(P)
+    P = sortPatterns(P)
     return P
 
 

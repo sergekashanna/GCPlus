@@ -14,7 +14,7 @@ def DNA_channel(w, x, Pd, Pi, Ps):
     # Choose random start position for window
     pos = np.random.randint(0, n - w + 1)
 
-    # Prefix before window (unchanged)
+    # Prefix before window
     y = list(x[:pos])
 
     nucleotides = 'ACGT'
@@ -39,7 +39,7 @@ def DNA_channel(w, x, Pd, Pi, Ps):
             new_base = random.choice(possible_bases)
             y.append(new_base)
 
-    # Suffix after window (unchanged)
+    # Suffix after window
     y.extend(x[pos + w:])
 
     return ''.join(y)
